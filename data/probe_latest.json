@@ -1,24 +1,24 @@
 {
   "warmup": {
-    "started_at_utc": "2027-01-01T12:25:40.254987+00:00",
+    "started_at_utc": "2027-01-01T13:03:02.247819+00:00",
     "wait_seconds": 60,
     "result": {
       "url": "https://demo.owasp-juice.shop/",
       "status": 200,
       "ok": true,
-      "elapsed_ms": 1586.93,
+      "elapsed_ms": 565.52,
       "bytes": 9984,
       "cache_header": "UNKNOWN",
       "age": null,
       "error": null
     }
   },
-  "probe_timestamp_utc": "2027-01-01T12:26:41.847841+00:00",
+  "probe_timestamp_utc": "2027-01-01T13:04:02.813519+00:00",
   "targets": [
     {
       "provider": "edgeone",
       "base_url": "https://demo1.example.com",
-      "avg_response_ms": 2319.55,
+      "avg_response_ms": 1526.25,
       "sample_hit_ratio": 0.0,
       "object_failure_rate": 0.0,
       "objects": [
@@ -26,7 +26,7 @@
           "url": "https://demo1.example.com/",
           "status": 200,
           "ok": true,
-          "elapsed_ms": 3341.02,
+          "elapsed_ms": 1904.87,
           "bytes": 9984,
           "cache_header": "MISS",
           "age": null,
@@ -36,7 +36,7 @@
           "url": "https://demo1.example.com/assets/public/favicon_180x180.png",
           "status": 200,
           "ok": true,
-          "elapsed_ms": 1298.09,
+          "elapsed_ms": 1147.63,
           "bytes": 9984,
           "cache_header": "MISS",
           "age": null,
@@ -47,7 +47,7 @@
     {
       "provider": "cloudflare",
       "base_url": "https://demo2.example.com",
-      "avg_response_ms": 1089.65,
+      "avg_response_ms": 770.72,
       "sample_hit_ratio": 0.0,
       "object_failure_rate": 0.0,
       "objects": [
@@ -55,7 +55,7 @@
           "url": "https://demo2.example.com/",
           "status": 200,
           "ok": true,
-          "elapsed_ms": 1024.25,
+          "elapsed_ms": 829.1,
           "bytes": 10351,
           "cache_header": "DYNAMIC",
           "age": null,
@@ -65,7 +65,7 @@
           "url": "https://demo2.example.com/assets/public/favicon_180x180.png",
           "status": 200,
           "ok": true,
-          "elapsed_ms": 1155.06,
+          "elapsed_ms": 712.34,
           "bytes": 10351,
           "cache_header": "MISS",
           "age": null,
@@ -76,7 +76,7 @@
     {
       "provider": "origin",
       "base_url": "https://demo.owasp-juice.shop",
-      "avg_response_ms": 1162.65,
+      "avg_response_ms": 463.96,
       "sample_hit_ratio": 0.0,
       "object_failure_rate": 0.0,
       "objects": [
@@ -84,7 +84,7 @@
           "url": "https://demo.owasp-juice.shop/",
           "status": 200,
           "ok": true,
-          "elapsed_ms": 1241.58,
+          "elapsed_ms": 470.1,
           "bytes": 9984,
           "cache_header": "UNKNOWN",
           "age": null,
@@ -94,7 +94,7 @@
           "url": "https://demo.owasp-juice.shop/assets/public/favicon_180x180.png",
           "status": 200,
           "ok": true,
-          "elapsed_ms": 1083.73,
+          "elapsed_ms": 457.82,
           "bytes": 9984,
           "cache_header": "UNKNOWN",
           "age": null,
