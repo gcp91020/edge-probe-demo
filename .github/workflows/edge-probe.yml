@@ -1,55 +1,38 @@
 name: Edge Probe Monitor
 
 on:
-schedule:
-- cron: "0 * * * *"
-workflow_dispatch:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
 
 permissions:
-contents: write
+  contents: write
 
 concurrency:
-group: edge-probe-monitor
-cancel-in-progress: false
+  group: edge-probe-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-probe:
-runs-on: ubuntu-latest
-timeout-minutes: 5
-steps:
-  - name: Checkout repository
-    uses: actions/checkout@v4
-    with:
-      fetch-depth: 1
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-  - name: Set up Python
-    uses: actions/setup-python@v5
-    with:
-      python-version: "3.12"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-  - name: Run edge probe (with origin warmup + 60s wait)
-    env:
-      DATA_DIR: data
-    run: python scripts/probe.py
+      - name: Run edge probe
+        run: python3 scripts/probe.py
 
-  - name: Upload run snapshot artifact
-    uses: actions/upload-artifact@v4
-    with:
-      name: edge-probe-snapshots
-      path: |
-        data/probe_snapshots.jsonl
-        data/probe_latest.json
-      retention-days: 30
-
-  - name: Commit and push updated snapshots
-    run: |
-      git config user.name "github-actions[bot]"
-      git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-      git add data/probe_snapshots.jsonl data/probe_latest.json
-      if git diff --staged --quiet; then
-        echo "No changes to commit"
-        exit 0
-      fi
-      git commit -m "chore(probe): append hourly edge snapshot [skip ci]"
-      git pull --rebase --autostash origin ${{ github.ref_name }}
-      git push
+      - name: Commit updated snapshots
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: append hourly edge probe snapshot [skip ci]"
+            git push
+          fi
