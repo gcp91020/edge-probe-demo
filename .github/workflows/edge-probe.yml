@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      DOMAIN_NAME: ${{ secrets.DOMAIN_NAME }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,7 +33,12 @@ jobs:
           python-version: '3.12'
 
       - name: Run edge probe
-        run: python3 scripts/probe.py
+        run: |
+          if [ -z "${DOMAIN_NAME:-}" ]; then
+            echo "::error::GitHub Secret DOMAIN_NAME is required (acceleration domain)"
+            exit 2
+          fi
+          python3 scripts/probe.py
 
       - name: Commit updated snapshots
         run: |

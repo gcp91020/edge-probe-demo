@@ -173,7 +173,8 @@ def build_prompt(
 
     return f"""你是本地 EdgeProbe 自动化巡检 Agent。请严格遵守 `{repo_dir}/GEMINI.md` 的规则：
 - 文件访问仅限定在 `{repo_dir}` 与 `/Users/yxiao/cloudflare`（仅用于 EdgeOne Logpush 脚本）；严禁访问本机其他目录。
-- 严禁读取、打印或泄露任何 Secret / Token / Webhook key（包括 `.env` 和 `logcontrol.env` 中的值）。
+- 严禁读取、打印或泄露任何 Secret / Token / Webhook key（包括 `logcontrol.env` 与 `.env` 中的值，以及 `DOMAIN_NAME` 的真实域名）。
+- 仓库代码、快照、报告与通知中真实加速域名一律脱敏为 `example.com`；真实域名仅由 `DOMAIN_NAME`（GitHub Secret / 本地 `logcontrol.env`）注入。
 - 所有数值必须严格来自真实快照与下载的 EdgeOne 日志，严禁编造。
 
 本次触发状态：

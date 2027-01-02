@@ -138,24 +138,32 @@ def s3_request(
     query: dict[str, str] | None = None,
     timeout: float = 30.0,
 ) -> bytes:
-    url, headers = _s3v4_headers(
-        method="GET",
-        endpoint=endpoint,
-        bucket=bucket,
-        access_key=access_key,
-        secret_key=secret_key,
-        object_key=object_key,
-        query=query,
-    )
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read()
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace")[:400]
-        raise RuntimeError(f"R2 S3 HTTP {e.code} on {object_key or bucket}: {body}") from None
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"R2 S3 network error: {e.reason}") from None
+    last_err: urllib.error.URLError | None = None
+    for attempt in range(3):
+        # Regenerate SigV4 headers per attempt so timestamp/signature stay fresh.
+        url, headers = _s3v4_headers(
+            method="GET",
+            endpoint=endpoint,
+            bucket=bucket,
+            access_key=access_key,
+            secret_key=secret_key,
+            object_key=object_key,
+            query=query,
+        )
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")[:400]
+            raise RuntimeError(f"R2 S3 HTTP {e.code} on {object_key or bucket}: {body}") from None
+        except urllib.error.URLError as e:
+            last_err = e
+            if attempt < 2:
+                time.sleep(1 + attempt * 2)
+                continue
+    reason = last_err.reason if last_err is not None else "unknown"
+    raise RuntimeError(f"R2 S3 network error after 3 attempts: {reason}") from None
 
 
 def list_r2_objects_s3(

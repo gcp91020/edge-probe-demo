@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -7,13 +8,24 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ORIGIN_WARMUP_URL = "https://demo.owasp-juice.shop/"
+ORIGIN_BASE_URL = "https://demo.owasp-juice.shop"
 WARMUP_WAIT_SECONDS = 60
 
-TARGETS = [
-    ("edgeone", "https://demo1.example.com"),
-    ("cloudflare", "https://demo2.example.com"),
-    ("origin", "https://demo.owasp-juice.shop"),
-]
+# Real acceleration domain is injected via DOMAIN_NAME (GitHub Secret / local logcontrol.env).
+# Repository code and snapshots only ever contain the placeholder example.com.
+REDACTED_DOMAIN = "example.com"
+DOMAIN_NAME = os.environ.get("DOMAIN_NAME", REDACTED_DOMAIN).strip() or REDACTED_DOMAIN
+
+
+def build_targets(domain: str) -> list[tuple[str, str]]:
+    return [
+        ("edgeone", f"https://demo1.{domain}"),
+        ("cloudflare", f"https://demo2.{domain}"),
+        ("origin", ORIGIN_BASE_URL),
+    ]
+
+
+TARGETS = build_targets(DOMAIN_NAME)
 OBJECTS = ["/", "/assets/public/favicon_180x180.png"]
 
 
@@ -104,14 +116,25 @@ def run_once() -> dict:
                 "objects": obj_records,
             }
         )
-    return {
+    snapshot = {
         "warmup": warmup_info,
         "probe_timestamp_utc": probe_started_utc,
         "targets": results,
     }
+    # Never persist the real domain in committed snapshots.
+    if DOMAIN_NAME != REDACTED_DOMAIN:
+        raw = json.dumps(snapshot, ensure_ascii=False).replace(DOMAIN_NAME, REDACTED_DOMAIN)
+        snapshot = json.loads(raw)
+    return snapshot
 
 
 if __name__ == "__main__":
+    if DOMAIN_NAME == REDACTED_DOMAIN:
+        print(
+            "[WARN] DOMAIN_NAME not set; probing placeholder example.com. "
+            "Set GitHub Secret DOMAIN_NAME (or local env) before real runs.",
+            file=sys.stderr,
+        )
     out_dir = Path(os.environ.get("DATA_DIR", "data"))
     out_dir.mkdir(parents=True, exist_ok=True)
     snapshot = run_once()

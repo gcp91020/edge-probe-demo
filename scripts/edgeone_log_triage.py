@@ -11,12 +11,23 @@ from pathlib import Path
 
 DEFAULT_LOGCONTROL = "/Users/yxiao/cloudflare/edgeone-control/logcontrol.sh"
 DEFAULT_ENV_FILE = "/Users/yxiao/cloudflare/edgeone-control/logcontrol.env"
-DEFAULT_WECOM_ENV_FILE = ".env"
-EDGEONE_URLS = [
-    "https://demo1.example.com/",
-    "https://demo1.example.com/assets/public/favicon_180x180.png",
-]
+DEFAULT_WECOM_ENV_FILE = DEFAULT_ENV_FILE
+REDACTED_DOMAIN = "example.com"
+EDGEONE_PATHS = ["/", "/assets/public/favicon_180x180.png"]
 MAX_WECOM_CONTENT_BYTES = 3800
+
+
+def edgeone_urls(domain: str) -> list[str]:
+    """Build real probe URLs from DOMAIN_NAME; never hardcode the domain in code."""
+    return [f"https://demo1.{domain}{path}" for path in EDGEONE_PATHS]
+
+
+def dump_result(result: dict, domain: str) -> str:
+    """Serialize triage bundle with the real domain masked as example.com."""
+    text = dump_result(result, domain)
+    if domain and domain != REDACTED_DOMAIN:
+        text = text.replace(domain, REDACTED_DOMAIN)
+    return text
 
 
 def load_env_file(path: Path) -> None:
@@ -104,7 +115,25 @@ def run_logcontrol(script: str, action: str) -> tuple[bool, str]:
     return ok, out[:1000]
 
 
-def send_wecom_markdown(content: str, env_file: Path, dry_run: bool = False) -> None:
+def resolve_wecom_webhook(fallback_env_file: Path | None = None) -> str:
+    """Prefer WECOM_WEBHOOK_URL; fall back to WE_COM_ROBOT in logcontrol.env."""
+    url = os.environ.get("WECOM_WEBHOOK_URL", "").strip()
+    if not url and fallback_env_file is not None and fallback_env_file.exists():
+        load_env_file(fallback_env_file)
+        url = os.environ.get("WECOM_WEBHOOK_URL", "").strip()
+    if not url:
+        url = os.environ.get("WE_COM_ROBOT", "").strip()
+        if url:
+            os.environ["WECOM_WEBHOOK_URL"] = url
+    return url
+
+
+def send_wecom_markdown(
+    content: str,
+    env_file: Path,
+    dry_run: bool = False,
+    fallback_env_file: Path | None = None,
+) -> None:
     load_env_file(env_file)
     encoded = content.encode("utf-8")
     if len(encoded) > MAX_WECOM_CONTENT_BYTES:
@@ -118,9 +147,12 @@ def send_wecom_markdown(content: str, env_file: Path, dry_run: bool = False) -> 
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
 
-    webhook_url = os.environ.get("WECOM_WEBHOOK_URL", "").strip()
+    webhook_url = resolve_wecom_webhook(fallback_env_file)
     if not webhook_url:
-        print("[WARN] WECOM_WEBHOOK_URL not set; skipping WeCom notification.", file=sys.stderr)
+        print(
+            "[WARN] WECOM_WEBHOOK_URL / WE_COM_ROBOT not set; skipping WeCom notification.",
+            file=sys.stderr,
+        )
         return
 
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -179,6 +211,13 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_dir = Path(args.repo_dir).resolve()
+    load_env_file(Path(args.env_file))
+    domain = os.environ.get("DOMAIN_NAME", REDACTED_DOMAIN).strip() or REDACTED_DOMAIN
+    if domain == REDACTED_DOMAIN:
+        print(
+            "[WARN] DOMAIN_NAME not set in logcontrol.env; using placeholder example.com.",
+            file=sys.stderr,
+        )
     wecom_env = Path(args.wecom_env_file)
     if not wecom_env.is_absolute():
         wecom_env = repo_dir / wecom_env
@@ -188,7 +227,12 @@ def main() -> int:
             print("Error: --message-file is required with --notify-wecom", file=sys.stderr)
             return 2
         content = Path(args.message_file).read_text(encoding="utf-8")
-        send_wecom_markdown(content, env_file=wecom_env, dry_run=args.dry_run)
+        send_wecom_markdown(
+            content,
+            env_file=wecom_env,
+            dry_run=args.dry_run,
+            fallback_env_file=repo_dir / ".env",
+        )
         return 0
 
     run_id = args.run_id or datetime.now(timezone.utc).strftime("eo-%Y%m%dT%H%M%SZ")
@@ -218,18 +262,18 @@ def main() -> int:
     if decision == "skip_no_targets" or decision == "skip_non_link_alert":
         result["status"] = decision
         (out_dir / "triage_bundle.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+            dump_result(result, domain), encoding="utf-8"
         )
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(dump_result(result, domain))
         return 0
 
     if decision == "verify_edgeone_first":
         # Strictly NEVER re-probe Cloudflare; verify EdgeOne only.
         if args.dry_run:
             result["status"] = "dry_run_verify_edgeone_first"
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            print(dump_result(result, domain))
             return 0
-        pre = [probe_edgeone(u, user_agent=f"{user_agent}-pre") for u in EDGEONE_URLS]
+        pre = [probe_edgeone(u, user_agent=f"{user_agent}-pre") for u in edgeone_urls(domain)]
         result["edgeone_precheck"] = pre
         eo_has_issue = any(
             (not p["ok"]) or (p["elapsed_ms"] >= args.latency_warn_ms) for p in pre
@@ -237,14 +281,14 @@ def main() -> int:
         if not eo_has_issue:
             result["status"] = "skipped_edgeone_healthy"
             (out_dir / "triage_bundle.json").write_text(
-                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+                dump_result(result, domain), encoding="utf-8"
             )
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            print(dump_result(result, domain))
             return 0
 
     if args.dry_run:
         result["status"] = "dry_run_would_run_logpush"
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(dump_result(result, domain))
         return 0
 
     t_start_utc = datetime.now(timezone.utc).isoformat()
@@ -272,7 +316,7 @@ def main() -> int:
             wave += 1
             wave_ts = datetime.now(timezone.utc).isoformat()
             wave_probes = []
-            for u in EDGEONE_URLS:
+            for u in edgeone_urls(domain):
                 p = probe_edgeone(u, user_agent=f"{user_agent}-w{wave}")
                 p["wave"] = wave
                 p["probed_at_utc"] = wave_ts
@@ -333,9 +377,9 @@ def main() -> int:
 
     result["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
     (out_dir / "triage_bundle.json").write_text(
-        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+        dump_result(result, domain), encoding="utf-8"
     )
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(dump_result(result, domain))
     return 0 if result["logpush_closed"] is not False else 3
 
 
