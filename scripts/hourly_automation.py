@@ -606,7 +606,8 @@ def update_ledger(summaries):
                 existing[int(m.group(2))] = line
     for s in summaries:
         num = s["issue"]
-        link = f"[详细记录]({s['detail_rel'].lstrip('../')})" if s["detail_rel"].startswith("../") else f"[详细记录]({s['detail_rel']})"
+        target = s.get("ledger_link") or s["detail_rel"].replace("../incidents/", "incidents/", 1)
+        link = f"[详细记录]({target})"
         resolved = "是" if s.get("resolved") else ("否" if s.get("resolved") is False else "未核实")
         closed = "是" if s.get("logpush_closed") else "否/未核实"
         row = (f"| {s.get('checked_at', iso(utc_now()))} | #{num} | {s.get('severity', 'n/a')} | "
