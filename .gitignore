@@ -4,3 +4,28 @@ __pycache__/
 .tmp_test/
 .local_watch_state.json
 .logs_cache/
+
+# --- 仓库内容约定（2027-01-02）：只允许采集数据 + 运行必需的代码/配置/依赖清单 ---
+# 文档、报告、说明文字及其他非数据类文本一律不入库
+*.md
+*.markdown
+*.txt
+*.rst
+*.adoc
+*.log
+*.doc
+*.docx
+*.pdf
+*.ppt
+*.pptx
+*.zip
+docs/
+reports/
+skills/
+artifacts/
+# 例外：依赖清单
+!requirements.txt
+# 系统 / 工具缓存
+.DS_Store
+.wrangler/
+node_modules/
