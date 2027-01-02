@@ -5,6 +5,7 @@ __pycache__/
 .local_watch_state.json
 .logs_cache/
 .locks/
+.state/
 
 # --- 仓库内容约定（2027-01-02）：只允许采集数据 + 运行必需的代码/配置/依赖清单 ---
 # 文档、报告、说明文字及其他非数据类文本一律不入库

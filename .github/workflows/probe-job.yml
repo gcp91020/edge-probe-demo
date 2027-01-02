@@ -75,7 +75,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      contents: write
       issues: write
     steps:
       - name: Checkout
@@ -97,3 +97,24 @@ jobs:
           ALERT_MAX_AGE_MINUTES: '120'
           PROBE_TIMEOUT: '10'
         run: python3 v2/scripts/alert.py --job-id "$JOB_ID"
+
+      # 仅异常时生成独立信标文件 incidents/<YYYY-MM-DD>/<job_id>.json（正常 run 不产生文件）
+      - name: Write incident beacon (only when anomalies exist)
+        run: python3 v2/scripts/incident.py --job-id "$JOB_ID"
+
+      - name: Push incident beacon
+        run: |
+          if [ -n "$(git status --porcelain -- incidents/)" ]; then
+            git config user.name "edge-probe-bot"
+            git config user.email "actions@github.com"
+            git add incidents/
+            git commit -m "data: incident beacon ${JOB_ID}"
+            n=0
+            until git pull --rebase origin main && git push origin HEAD:main; do
+              n=$((n+1))
+              if [ "$n" -ge 3 ]; then echo "::error::incident push failed after 3 tries"; exit 1; fi
+              sleep 5
+            done
+          else
+            echo "no incident file; nothing to push"
+          fi
