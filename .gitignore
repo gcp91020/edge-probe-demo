@@ -25,6 +25,12 @@ skills/
 artifacts/
 # 例外：依赖清单
 !requirements.txt
+# Worker 配置与代码不入库（2027-01-02 约定）：统一放在 /Users/yxiao/cloudflare/ 下维护
+v2/portal/
+wrangler.toml
+wrangler.json
+wrangler.jsonc
+*.worker.ts
 # 系统 / 工具缓存
 .DS_Store
 .wrangler/
