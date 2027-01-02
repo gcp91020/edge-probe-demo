@@ -2,7 +2,7 @@ name: Edge Probe Monitor
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       test_alert:
