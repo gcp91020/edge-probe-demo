@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """v2 alert —— 首层规则判定 + GitHub Issue / 企业微信通知（幂等）。
 
-规则集：layer1（无基线、无历史依赖）
+规则集：layer1（无基线、无历史依赖），每条 anomaly 带 reporter（报告方）字段供本地 triage 门控：
   data:no_snapshots / data:invalid_timestamp / data:missing_target:<provider>
   freshness:stale_snapshot（默认 120 min，ALERT_MAX_AGE_MINUTES）
   warmup:origin_failed
-  availability:<provider>（组内任一对象探测失败）
+  availability:<provider>（3 次 attempt 后 final_ok == false）
+  timeout:<provider>（attempt error 含 timeout 且 time_total >= PROBE_TIMEOUT）
+  dns_fail:<provider>（time_namelookup == 0 且 error 含 resolve）
+  tls_fail:<provider>（https 且 ssl_verify_result != 0 或 TLS 握手未完成而 TCP 已连上）
+  http_5xx:<provider> / http_4xx:<provider>（最终状态码）
+  redirect_loop:<provider>（>5 跳或链内 URL 重复）
   bytes_zero:<provider>:<path>（200 但 0 字节）
+  recovered_on_retry:<provider>（P3，仅记录于 observations，不告警、不计入指纹）
 
 输出（R2）：jobs/<job_id>/anomalies.json（全部字段已脱敏，见 lib.common.mask_host）
 通知：GitHub Issue（按 (site_key, fp) 去重 + 冷却，同日仅发一次企微），幂等标记落
@@ -15,6 +21,7 @@
 环境变量：R2 凭据（CF_ACCESS_KEY/CF_SECRET_ACCESS_KEY/CF_S3_API_ENDPOINT/R2_BUCKET）
           GH_TOKEN（或 GITHUB_TOKEN）、GITHUB_REPOSITORY、WECOM_WEBHOOK_URL（可空）
           ALERT_MAX_AGE_MINUTES(120) / ALERT_LABEL(edge-alert) / ALERT_COOLDOWN_HOURS(6)
+          PROBE_TIMEOUT(10) —— timeout 规则阈值，与 probe.py 单 attempt 超时一致
 """
 
 import argparse
@@ -46,21 +53,23 @@ from lib.common import (  # noqa: E402
 SEVERITY_RANK = {"P1": 0, "P2": 1, "P3": 2}
 MAX_WECOM_CONTENT_BYTES = 3800
 API = "https://api.github.com"
+PROBE_TIMEOUT = float(env("PROBE_TIMEOUT", "10") or "10")
 
 
 # ----------------------------------------------------------------------------- 规则
 
-def _anomaly(severity: str, key: str, target: str, title: str, detail: str) -> dict:
-    return {"severity": severity, "key": key, "target": target, "title": title, "detail": detail}
+def _anomaly(severity: str, key: str, target: str, title: str, detail: str, reporter: str | None = None) -> dict:
+    return {"severity": severity, "key": key, "target": target, "title": title, "detail": detail, "reporter": reporter or target}
 
 
 def evaluate_site(site_key: str, group: dict, lines: list, now: datetime, max_age_minutes: int) -> dict:
     anomalies: list = []
+    observations: list = []
     notes: list = []
 
     if not lines:
         anomalies.append(_anomaly("P1", "data:no_snapshots", "data", "该站点组没有可用探测快照", f"group_id={site_key}"))
-        return _finish_site(site_key, None, anomalies, notes, [])
+        return _finish_site(site_key, None, anomalies, notes, [], observations)
 
     # 时间戳与新鲜度
     stamps = []
@@ -99,6 +108,7 @@ def evaluate_site(site_key: str, group: dict, lines: list, now: datetime, max_ag
                         "origin-warmup",
                         "源站预热请求失败（独立统计，不计入站点指标）",
                         f"url={mask_host(warmup.get('url'))}, status={result.get('status')}, error={result.get('error')}",
+                        reporter="origin",
                     )
                 )
             break
@@ -120,7 +130,7 @@ def evaluate_site(site_key: str, group: dict, lines: list, now: datetime, max_ag
             _anomaly("P1", f"data:missing_target:{provider}", provider, f"缺少目标 {provider} 的探测记录", f"已出现：{sorted(p for p in present if p)}")
         )
 
-    # 可用性与零字节
+    # 可用性与深度规则（timeout / dns / tls / 5xx / 4xx / redirect_loop / bytes_zero / recovered）
     by_provider: dict = {}
     for ln in lines:
         by_provider.setdefault(str(ln.get("provider")), []).append(ln)
@@ -129,21 +139,63 @@ def evaluate_site(site_key: str, group: dict, lines: list, now: datetime, max_ag
         target_lines = by_provider[provider]
         total = 0
         failed_parts = []
+        rule_hits: dict = {}
+
+        def hit(rule: str, severity: str, title: str, part: str) -> None:
+            bucket_ = rule_hits.setdefault(rule, {"severity": severity, "title": title, "parts": []})
+            if len(bucket_["parts"]) < 8:
+                bucket_["parts"].append(part)
+
         for ln in target_lines:
             label = ln.get("domain_label") or "group"
+            is_https = str(ln.get("base_url") or "").startswith("https://")
             for obj in ln.get("objects") or []:
                 total += 1
+                attempts = obj.get("attempts") or []
+                final = attempts[-1] if attempts else obj
+                code = obj.get("status") or final.get("http_code") or 0
+                where = f"{label} {mask_host(obj.get('url'))}"
                 if not obj.get("ok"):
-                    failed_parts.append(f"{label} {mask_host(obj.get('url'))} status={obj.get('status')} error={obj.get('error')}")
-                elif obj.get("bytes") == 0:
+                    failed_parts.append(f"{where} status={obj.get('status')} error={obj.get('error')}")
+                elif code == 200 and obj.get("bytes") == 0:
                     anomalies.append(
                         _anomaly(
                             "P2",
                             f"bytes_zero:{provider}:{obj.get('path')}",
                             provider,
-                            f"{provider} 返回成功但响应体为 0 字节",
-                            f"{label} {mask_host(obj.get('url'))} status={obj.get('status')}",
+                            f"{provider} 返回 200 但响应体为 0 字节",
+                            f"{where} status={obj.get('status')}",
                         )
+                    )
+                # timeout：attempt error 含 timeout 且 time_total 达到单 attempt 超时阈值
+                for a in attempts:
+                    err = str(a.get("error") or "").lower()
+                    if ("timeout" in err or "timed out" in err) and float(a.get("time_total") or 0) >= PROBE_TIMEOUT * 0.9:
+                        hit("timeout", "P1", f"{provider} 请求超时", f"{where} attempt={a.get('attempt_no')} time_total={a.get('time_total')}s")
+                        break
+                # dns_fail：解析阶段为 0 且错误含 resolve
+                for a in attempts:
+                    if float(a.get("time_namelookup") or 0) == 0 and re.search(r"resolv", str(a.get("error") or ""), re.I):
+                        hit("dns_fail", "P1", f"{provider} DNS 解析失败", f"{where} error={a.get('error')}")
+                        break
+                # tls_fail：https 且证书校验非 0，或 TCP 已连上但 TLS 握手未完成
+                if is_https:
+                    for a in attempts:
+                        svr = a.get("ssl_verify_result")
+                        tcp_up = float(a.get("time_connect") or 0) > 0
+                        tls_missing = float(a.get("time_appconnect") or 0) == 0 and tcp_up
+                        if (svr not in (0, None)) or tls_missing:
+                            hit("tls_fail", "P1", f"{provider} TLS 异常", f"{where} ssl_verify_result={svr} time_appconnect={a.get('time_appconnect')}")
+                            break
+                if code >= 500:
+                    hit("http_5xx", "P1", f"{provider} 返回 5xx", f"{where} status={code}")
+                elif 400 <= code < 500:
+                    hit("http_4xx", "P2", f"{provider} 返回 4xx", f"{where} status={code}")
+                if obj.get("redirect_loop"):
+                    hit("redirect_loop", "P1", f"{provider} 重定向环/超跳", f"{where} chain_len={len(obj.get('redirect_chain') or [])}")
+                if obj.get("recovered_on_retry"):
+                    observations.append(
+                        _anomaly("P3", f"recovered_on_retry:{provider}", provider, f"{provider} 首试失败、重试恢复（仅记录不告警）", where)
                     )
         if failed_parts:
             rate = round(len(failed_parts) / max(total, 1), 4)
@@ -156,9 +208,14 @@ def evaluate_site(site_key: str, group: dict, lines: list, now: datetime, max_ag
                     "; ".join(failed_parts[:8]) + (" ..." if len(failed_parts) > 8 else ""),
                 )
             )
+        for rule, info in sorted(rule_hits.items()):
+            anomalies.append(
+                _anomaly(info["severity"], f"{rule}:{provider}", provider, info["title"], "; ".join(info["parts"]))
+            )
 
     notes.append("规则集 layer1：未启用基线/趋势类规则（无 latency、bytes_drift 判定）。")
     notes.append("探测请求带 Cache-Control: no-cache，sample_hit_ratio 仅作参考，不参与告警。")
+    notes.append("recovered_on_retry 为 P3 观察项，计入 observations，不告警、不影响指纹。")
 
     targets = []
     for ln in lines:
@@ -173,10 +230,10 @@ def evaluate_site(site_key: str, group: dict, lines: list, now: datetime, max_ag
                 "paths": ln.get("paths") or [],
             }
         )
-    return _finish_site(site_key, latest_ts, anomalies, notes, targets)
+    return _finish_site(site_key, latest_ts, anomalies, notes, targets, observations)
 
 
-def _finish_site(site_key: str, latest_ts, anomalies: list, notes: list, targets: list) -> dict:
+def _finish_site(site_key: str, latest_ts, anomalies: list, notes: list, targets: list, observations: list | None = None) -> dict:
     ordered = sorted(anomalies, key=lambda a: (SEVERITY_RANK.get(a["severity"], 9), a["key"]))
     if ordered:
         source = "|".join(f"{a['severity']}:{a['key']}" for a in ordered)
@@ -191,6 +248,7 @@ def _finish_site(site_key: str, latest_ts, anomalies: list, notes: list, targets
         "anomaly_count": len(ordered),
         "probe_timestamp_utc": now_iso(latest_ts) if latest_ts else None,
         "anomalies": ordered,
+        "observations": observations or [],
         "targets": targets,
         "notes": notes,
     }
@@ -219,7 +277,7 @@ def render_alert_body(site: dict, job_id: str) -> str:
     lines += ["#### 异常明细", ""]
     for a in site["anomalies"]:
         lines.append(f"- **[{a['severity']}] {a['title']}**：`{a['key']}` — {a['detail']}")
-    lines += ["", "> 完整证据：R2 `jobs/" + job_id + "/`；本地报告：`artifacts/" + job_id + "/report.md`。主机名已脱敏。"]
+    lines += ["", "> 完整证据：R2 `jobs/" + job_id + "/`（probe/*.json 全量遥测）；本地事实：`artifacts/" + job_id + "/facts.json`。主机名已脱敏。"]
     return "\n".join(lines)
 
 
@@ -509,7 +567,7 @@ def main() -> int:
             site_lines = [ln for ln in site_lines if ln.get("provider") != "?"]
             res = evaluate_site(site_key, group, site_lines, now, max_age)
             res["anomalies"].append(_anomaly("P1", "data:invalid_jsonl_line", "data", "snapshots.jsonl 存在无法解析的行", f"共 {len(bad)} 行"))
-            res = _finish_site(site_key, parse_utc(res.get("probe_timestamp_utc")), res["anomalies"], res["notes"], res["targets"])
+            res = _finish_site(site_key, parse_utc(res.get("probe_timestamp_utc")), res["anomalies"], res["notes"], res["targets"], res.get("observations"))
         else:
             res = evaluate_site(site_key, group, site_lines, now, max_age)
         sites.append(res)

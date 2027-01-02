@@ -10,6 +10,25 @@ from urllib.parse import urlsplit
 JOB_ID_RE = re.compile(r"^job-\d{8}-\d{4}-[0-9a-f]{4}$")
 DEFAULT_BUCKET = "edgeone-logs"
 
+# 本地 triage 终态（triage.json.result 命中即跳过，幂等依据）；pending_delay / triage_deferred 非终态
+TRIAGE_TERMINAL = {
+    "no_triage_needed",
+    "eo_normal",
+    "logs_captured",
+    "logs_unavailable",
+    "recovered",
+    "logpush_skipped",
+    "failed:logpush_on",
+    "failed:logpush_off",
+    "failed:triage",
+}
+
+
+def probe_key(provider: str, label: str) -> str:
+    """单域名全量遥测对象键：probe/<provider>__<label>.json（label 缺省回退 provider）。"""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", (label or provider or "target").strip())
+    return f"probe/{provider}__{safe}.json"
+
 
 def now_iso(dt=None) -> str:
     dt = dt or datetime.now(timezone.utc)

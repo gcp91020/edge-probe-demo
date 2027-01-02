@@ -18,7 +18,8 @@ on:
 permissions:
   contents: read
 
-# 同一 job 的重复派发排队，不取消；不同 job 不互斥（抓日志阶段的跨 job 串行由 log_capture job 的 concurrency 控制）
+# 同一 job 的重复派发排队，不取消；不同 job 不互斥。
+# Logpush 全局单例的串行控制已移到本地 triage 的 flock（Actions 不再开关 Logpush）。
 concurrency:
   group: edge-job-${{ inputs.job_id }}
   cancel-in-progress: false
@@ -56,6 +57,11 @@ jobs:
       - name: Probe
         env:
           DRY_RUN: ${{ inputs.dry_run }}
+          PROBE_ATTEMPTS: '3'
+          PROBE_RETRY_BACKOFF: '0,5,15'
+          PROBE_TIMEOUT: '10'
+          PROBE_CONNECT_TIMEOUT: '5'
+          EGRESS_TRACE_URL: 'https://www.cloudflare.com/cdn-cgi/trace'
         run: |
           if [ "$DRY_RUN" = "true" ]; then
             python3 v2/scripts/probe.py --job-id "$JOB_ID" --dry-run
@@ -89,35 +95,5 @@ jobs:
           WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
           ALERT_COOLDOWN_HOURS: '6'
           ALERT_MAX_AGE_MINUTES: '120'
+          PROBE_TIMEOUT: '10'
         run: python3 v2/scripts/alert.py --job-id "$JOB_ID"
-
-  log_capture:
-    needs: alert
-    if: ${{ needs.alert.result == 'success' && inputs.dry_run != true }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Logpush 是全局单例开关：抓日志阶段同一时刻只允许一个 job，排队不取消
-    concurrency:
-      group: eo-logpush-capture
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install dependencies
-        run: pip install --quiet boto3
-
-      - name: Capture logs (only when options.log_triage=true)
-        env:
-          TENCENTCLOUD_SECRET_ID: ${{ secrets.TENCENTCLOUD_SECRET_ID }}
-          TENCENTCLOUD_SECRET_KEY: ${{ secrets.TENCENTCLOUD_SECRET_KEY }}
-          EO_ZONE_ID: ${{ secrets.EO_ZONE_ID }}
-          EO_TASK_ID: ${{ secrets.EO_TASK_ID }}
-        run: python3 v2/scripts/log_capture.py --job-id "$JOB_ID"
