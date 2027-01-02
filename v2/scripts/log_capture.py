@@ -114,6 +114,8 @@ def reproduction_probe(request: dict, job_id: str, waves: int, wave_gap: int, ti
                 hosts.append({"group_id": group.get("group_id"), "label": label or domain["edgeone_host"], "provider": "edgeone", "base": f"https://{domain['edgeone_host']}", "paths": paths})
             if domain.get("cloudflare_host"):
                 hosts.append({"group_id": group.get("group_id"), "label": label or domain["cloudflare_host"], "provider": "cloudflare", "base": f"https://{domain['cloudflare_host']}", "paths": paths})
+            if domain.get("host"):
+                hosts.append({"group_id": group.get("group_id"), "label": label or domain["host"], "provider": "site", "base": f"https://{domain['host']}", "paths": paths})
 
     summary = [{"provider": h["provider"], "label": h["label"], "base_url": mask_host(h["base"]), "requests": 0, "ok": 0, "statuses": []} for h in hosts]
     for wave in range(max(1, waves)):

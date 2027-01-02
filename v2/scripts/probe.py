@@ -6,7 +6,7 @@
   jobs/<job_id>/status.json      status: submitted → probing → probed / failed:probe
 
 snapshots.jsonl 每行字段：
-  job_id, group_id, domain_label, provider(edgeone|cloudflare|origin), base_url,
+  job_id, group_id, domain_label, provider(edgeone|cloudflare|origin|site), base_url,
   probe_timestamp_utc, round(1), paths,
   warmup: {url, wait_seconds, result{...}} | null,
   avg_response_ms, sample_hit_ratio, object_failure_rate,
@@ -152,11 +152,14 @@ def collect_lines(request: dict, ua: str, warmup_seconds: int) -> list:
         for domain in group.get("domains") or []:
             edgeone = str(domain.get("edgeone_host") or "").strip()
             cloudflare = str(domain.get("cloudflare_host") or "").strip()
-            label = str(domain.get("label") or "").strip() or edgeone or cloudflare
+            host = str(domain.get("host") or "").strip()
+            label = str(domain.get("label") or "").strip() or edgeone or cloudflare or host
             if edgeone:
                 add_line("edgeone", label, f"https://{edgeone}")
             if cloudflare:
                 add_line("cloudflare", label, f"https://{cloudflare}")
+            if host:
+                add_line("site", label, f"https://{host}")
     return lines
 
 
@@ -166,7 +169,7 @@ def count_targets(groups: list) -> int:
         if g.get("origin"):
             total += 1
         for d in g.get("domains") or []:
-            total += (1 if d.get("edgeone_host") else 0) + (1 if d.get("cloudflare_host") else 0)
+            total += (1 if d.get("edgeone_host") else 0) + (1 if d.get("cloudflare_host") else 0) + (1 if d.get("host") else 0)
     return total
 
 

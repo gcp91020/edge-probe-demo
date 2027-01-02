@@ -112,6 +112,8 @@ def evaluate_site(site_key: str, group: dict, lines: list, now: datetime, max_ag
             expected.add("edgeone")
         if d.get("cloudflare_host"):
             expected.add("cloudflare")
+        if d.get("host"):
+            expected.add("site")
     present = {ln.get("provider") for ln in lines}
     for provider in sorted(expected - present):
         anomalies.append(
