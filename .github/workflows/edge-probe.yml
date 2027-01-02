@@ -85,7 +85,6 @@ jobs:
             const cooldownMs = Number(process.env.ALERT_COOLDOWN_HOURS || '6') * 3600 * 1000;
             const { owner, repo } = context.repo;
 
-            // Ensure label exists
             try {
               await github.rest.issues.getLabel({ owner, repo, name: label });
             } catch (err) {
@@ -144,16 +143,20 @@ jobs:
                 wecomEvent = 'alert';
                 core.info(`Created alert issue #${created.data.number}`);
               } else {
-                // Check previous fingerprint & cooldown from latest comment or issue body
                 const comments = await github.rest.issues.listComments({
                   owner,
                   repo,
                   issue_number: activeIssue.number,
                   per_page: 100,
                 });
-                const lastComment = comments.data.length ? comments.data[comments.data.length - 1] : null;
-                const refText = lastComment ? lastComment.body || '' : activeIssue.body || '';
-                const refTime = Date.parse(lastComment ? lastComment.created_at : activeIssue.created_at);
+                let refText = activeIssue.body || '';
+                let refTime = Date.parse(activeIssue.created_at);
+                for (const c of comments.data) {
+                  if ((c.body || '').includes('edge-alert-fp:')) {
+                    refText = c.body;
+                    refTime = Date.parse(c.created_at);
+                  }
+                }
                 const fpMatch = refText.match(/edge-alert-fp:([a-f0-9]+)/);
                 const prevFp = fpMatch ? fpMatch[1] : '';
                 const elapsed = Date.now() - refTime;

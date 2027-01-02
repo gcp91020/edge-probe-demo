@@ -2,3 +2,5 @@ __pycache__/
 *.py[cod]
 .env
 .tmp_test/
+.local_watch_state.json
+.logs_cache/
