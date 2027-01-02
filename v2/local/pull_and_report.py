@@ -1,151 +1,40 @@
 #!/usr/bin/env python3
-"""v2 本地出报告 —— 按 job_id 从 R2 拉产物到 artifacts/<job_id>/，按 UA 过滤日志切片，
-生成确定性 report.md；可选 AI 摘要（stdin→stdout 的任意 CLI）与回评 GitHub Issue。
+"""v2 本地报告入口 —— 下载/UA 切片/facts 已拆到 pull_facts.py（scheduler/triage 复用）。
+
+**本期报告功能暂缓**：默认只拉取 + facts.json，不渲染 report.md、不回评 issue、不写 reported 状态。
+render_report / maybe_ai_summary / post_issue_comment 代码保留，仅 --report 显式开启（留给后续阶段）。
 
 用法：
-  export CF_ACCESS_KEY=... CF_SECRET_ACCESS_KEY=... CF_S3_API_ENDPOINT=... R2_BUCKET=edgeone-logs
-  python3 v2/local/pull_and_report.py --job-id job-20270102-0900-8f3a
-  python3 v2/local/pull_and_report.py --job-id ... --post-comment      # 需 GH_TOKEN + GITHUB_REPOSITORY
-  python3 v2/local/pull_and_report.py --job-id ... --ai-cmd "some-ai-cli -p"
-
-目录产物：
-  artifacts/<job_id>/r2/jobs/<job_id>/*       R2 原样下载
-  artifacts/<job_id>/raw/<landing>.jsonl      UA 命中记录
-  artifacts/<job_id>/facts.json               机器可读事实
-  artifacts/<job_id>/logs_stats.json          日志候选/命中统计
-  artifacts/<job_id>/report.md                确定性报告
-  artifacts/<job_id>/report.ai.md             可选 AI 摘要
+  set -a; source ~/cloudflare/edgeone-control/logcontrol.env; set +a
+  python3 v2/local/pull_and_report.py --job-id job-...                 # 等价 pull_facts（默认）
+  python3 v2/local/pull_and_report.py --job-id job-... --report        # 后续阶段：渲染 report.md
+  python3 v2/local/pull_and_report.py --job-id job-... --report --post-comment
+  python3 v2/local/pull_and_report.py --job-id job-... --report --ai-cmd "some-ai-cli -p"
 """
 
 import argparse
 import json
-import os
 import shlex
 import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
 from pathlib import Path
 
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+LOCAL_DIR = Path(__file__).resolve().parent
+SCRIPTS_DIR = LOCAL_DIR.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
+sys.path.insert(0, str(LOCAL_DIR))
 from lib.common import (  # noqa: E402
     DEFAULT_BUCKET,
     JOB_ID_RE,
     env,
-    get_json,
-    get_text,
-    now_iso,
-    put_json,
     r2_client,
-    set_status,
 )
+from pull_facts import build_facts, home_and_image, read_local_json  # noqa: E402,F401
 
 REPO_MARKER = "<!-- edge-probe:v2-report job={job_id} -->"
-
-
-def download_job(s3, bucket: str, job_id: str, out_dir: Path) -> list:
-    prefix = f"jobs/{job_id}/"
-    files = []
-    kwargs = {"Bucket": bucket, "Prefix": prefix}
-    while True:
-        resp = s3.list_objects_v2(**kwargs)
-        for item in resp.get("Contents", []) or []:
-            key = item["Key"]
-            rel = key[len(prefix):]
-            if not rel:
-                continue
-            target = out_dir / "r2" / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
-            target.write_bytes(body)
-            files.append(rel)
-        if not resp.get("IsTruncated"):
-            break
-        kwargs["ContinuationToken"] = resp.get("NextContinuationToken")
-    return sorted(files)
-
-
-def read_local_json(path: Path):
-    if not path.exists():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return None
-
-
-def read_local_lines(path: Path) -> list:
-    if not path.exists():
-        return []
-    out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass
-    return out
-
-
-def collect_logs(s3, bucket: str, job_id: str, out_dir: Path):
-    manifest = read_local_json(out_dir / "r2" / "logs_manifest.json")
-    if not manifest:
-        return None
-    ua = manifest.get("ua") or f"EdgeProbe-Job/{job_id}"
-    keys = manifest.get("candidate_keys") or []
-    raw_dir = out_dir / "raw"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    stats = {
-        "ua": ua,
-        "capture_attempt": manifest.get("capture_attempt"),
-        "window_start_utc": manifest.get("window_start_utc"),
-        "window_end_utc": manifest.get("window_end_utc"),
-        "candidate_files": len(keys),
-        "candidate_records": 0,
-        "matched_records": 0,
-        "matched_files": 0,
-        "missing_files": 0,
-        "raw_dir": "raw/",
-    }
-    for key in keys:
-        text = get_text(s3, bucket, key)
-        if text is None:
-            stats["missing_files"] += 1
-            continue
-        try:
-            payload = json.loads(text)
-        except json.JSONDecodeError:
-            continue
-        values = payload.get("values") if isinstance(payload, dict) else None
-        if not isinstance(values, list):
-            values = []
-        stats["candidate_records"] += len(values)
-        matched = [v for v in values if ua in json.dumps(v, ensure_ascii=False)]
-        if matched:
-            stats["matched_records"] += len(matched)
-            stats["matched_files"] += 1
-            name = key.rsplit("/", 1)[-1]
-            if not name.endswith(".jsonl"):
-                name += ".jsonl"
-            (raw_dir / name).write_text(
-                "\n".join(json.dumps(v, ensure_ascii=False) for v in matched) + "\n", encoding="utf-8"
-            )
-    (out_dir / "logs_stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
-    return stats
-
-
-def home_and_image(line: dict):
-    home = None
-    image = None
-    for obj in line.get("objects") or []:
-        if obj.get("path") == "/":
-            home = obj
-        else:
-            image = obj
-    return home, image
 
 
 def cell(obj) -> str:
@@ -199,7 +88,7 @@ def render_report(facts: dict) -> str:
 
     logs = facts.get("logs")
     if logs is None:
-        out += ["## 3. 日志排查", "", "- 本任务未勾选日志排查（`options.log_triage=false`）。", ""]
+        out += ["## 3. 日志排查", "", "- 本任务未取日志（`options.log_triage=false` 或 triage 未进入 Logpush 段）。", ""]
     else:
         out += [
             "## 3. 日志排查",
@@ -249,10 +138,10 @@ def maybe_ai_summary(ai_cmd: str, out_dir: Path, role_file: Path, report_text: s
 
 
 def post_issue_comment(job_id: str, facts: dict, report_text: str) -> None:
-    token = env("GH_TOKEN") or env("GITHUB_TOKEN")
-    repo = env("GITHUB_REPOSITORY")
-    if not token or not repo:
-        print("[warn] GH_TOKEN / GITHUB_REPOSITORY missing, skip issue comment")
+    token = env("GH_TOKEN") or env("GITHUB_TOKEN") or env("GITHUB_ISSUE_TOKEN") or env("GIT_NEW_TOKEN")
+    repo = env("GITHUB_REPOSITORY") or "gcp91020/edge-probe-demo"
+    if not token:
+        print("[warn] github token missing, skip issue comment")
         return
 
     def call(method, path, payload=None):
@@ -298,12 +187,12 @@ def post_issue_comment(job_id: str, facts: dict, report_text: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Pull job artifacts from R2 and build report.md")
+    parser = argparse.ArgumentParser(description="Pull job artifacts (+ facts.json). Report rendering disabled this phase unless --report.")
     parser.add_argument("--job-id", required=True)
     parser.add_argument("--out-root", default="artifacts")
+    parser.add_argument("--report", action="store_true", help="后续阶段：渲染 report.md（本期默认禁用）")
     parser.add_argument("--ai-cmd", default="")
     parser.add_argument("--post-comment", action="store_true")
-    parser.add_argument("--no-update-status", action="store_true")
     args = parser.parse_args()
 
     job_id = args.job_id.strip()
@@ -313,67 +202,21 @@ def main() -> int:
     bucket = env("R2_BUCKET", DEFAULT_BUCKET)
     s3 = r2_client()
     out_dir = Path(args.out_root) / job_id
-    out_dir.mkdir(parents=True, exist_ok=True)
+    facts = build_facts(s3, bucket, job_id, out_dir)
 
-    files = download_job(s3, bucket, job_id, out_dir)
-    if not files:
-        raise SystemExit(f"no objects under jobs/{job_id}/ in bucket {bucket}")
-
-    request = read_local_json(out_dir / "r2" / "request.json") or {}
-    status = read_local_json(out_dir / "r2" / "status.json") or {}
-    anomalies = read_local_json(out_dir / "r2" / "anomalies.json") or {}
-    logpush = read_local_json(out_dir / "r2" / "logpush.json") or {}
-    snapshots = read_local_lines(out_dir / "r2" / "snapshots.jsonl")
-
-    targets = []
-    for ln in snapshots:
-        home, image = home_and_image(ln)
-        targets.append(
-            {
-                "group_id": ln.get("group_id"),
-                "domain_label": ln.get("domain_label") or "",
-                "provider": ln.get("provider"),
-                "base_url": ln.get("base_url"),
-                "avg_response_ms": ln.get("avg_response_ms"),
-                "sample_hit_ratio": ln.get("sample_hit_ratio"),
-                "object_failure_rate": ln.get("object_failure_rate"),
-                "home": home,
-                "image": image,
-            }
-        )
-
-    logs = collect_logs(s3, bucket, job_id, out_dir) if logpush else None
-
-    facts = {
-        "job_id": job_id,
-        "generated_at_utc": now_iso(),
-        "files": files,
-        "request": request,
-        "status": status,
-        "sites": anomalies.get("sites") or [],
-        "logpush_result": logpush.get("result"),
-        "targets": targets,
-        "logs": logs,
-    }
-    (out_dir / "facts.json").write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not args.report:
+        print(f"[ok] artifacts/{job_id}/facts.json (files={len(facts['files'])}, targets={len(facts['targets'])}, logs={'yes' if facts['logs'] else 'no'}); report disabled this phase (--report to enable later)")
+        return 0
 
     report_text = render_report(facts)
     (out_dir / "report.md").write_text(report_text, encoding="utf-8")
-
     if args.ai_cmd:
-        maybe_ai_summary(args.ai_cmd, out_dir, Path(__file__).resolve().parent / "roles" / "report.md", report_text)
+        maybe_ai_summary(args.ai_cmd, out_dir, LOCAL_DIR / "roles" / "report.md", report_text)
         report_text = (out_dir / "report.md").read_text(encoding="utf-8")
-
     if args.post_comment:
         post_issue_comment(job_id, facts, report_text)
-
-    if not args.no_update_status:
-        try:
-            set_status(s3, bucket, job_id, status="reported", reported_at_utc=now_iso())
-        except Exception as exc:  # noqa: BLE001
-            print(f"[warn] update status failed: {exc}")
-
-    print(f"[ok] artifacts/{job_id}/report.md generated (files={len(files)}, targets={len(targets)}, logs={'yes' if logs else 'no'})")
+    # 本期不再回写 reported 状态（报告功能暂缓，状态机以 triage 终态为准）
+    print(f"[ok] artifacts/{job_id}/report.md generated (files={len(facts['files'])}, targets={len(facts['targets'])}, logs={'yes' if facts['logs'] else 'no'})")
     return 0
 
 
